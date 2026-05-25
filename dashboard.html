@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chromebook Usage Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/fullcalendar@5.11.3/main.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/fullcalendar@5.11.3/main.min.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        .chart-container {
+            height: 400px;
+            margin-bottom: 20px;
+        }
+        #calendar {
+            margin-top: 20px;
+            margin-bottom: 20px;
+            height: 600px;
+        }
+        .modal-body {
+            max-height: 400px;
+            overflow-y: auto;
+        }
+        .usage-table {
+            width: 100%;
+        }        .usage-table th, .usage-table td {
+            padding: 8px;
+            text-align: left;
+        }
+        .session-entry {
+            padding: 5px 0;
+        }
+        .session-entry strong {
+            color: #2c3e50;
+        }        .session-entry .text-muted {
+            color: #7f8c8d;
+            font-size: 0.9em;
+        }
+        .student-row {
+            background-color: #e3f2fd !important; /* Light blue */
+        }
+        .staff-row {
+            background-color: #fce4ec !important; /* Light pink */
+        }
+        .student-row:hover {
+            background-color: #bbdefb !important; /* Slightly darker blue on hover */
+        }
+        .staff-row:hover {
+            background-color: #f8bbd0 !important; /* Slightly darker pink on hover */
+        }
+    </style>
+</head>
+<body>
+    <div class="container mt-4">
+        <h1 class="mb-4">Chromebook Usage Dashboard</h1>
+
+        <!-- Data Information -->
+        <div class="row mb-4" id="dataInfoRow" style="display: none;">
+            <div class="col-12">
+                <div class="alert alert-info mb-0">
+                    <strong>Data Source:</strong> <span id="dataFileName"></span> |
+                    <strong>Last Modified:</strong> <span id="dataTimestamp"></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- File Upload -->
+        <div class="row mb-4">
+            <div class="col-12">
+                <div class="card">
+                    <div class="card-header">
+                        <h3>Upload Data</h3>
+                    </div>
+                    <div class="card-body">
+                        <input type="file" id="csvFileInput" accept=".csv" class="form-control mb-3" />
+                        <small class="text-muted d-block">Upload your Chromebook usage CSV file</small>
+                        <small class="text-muted d-block">Use GAM to export: gam print cros limittoou "OU_PATH" fields deviceId,serialNumber,recentusers,activeTimeRanges</small>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- OU Filter -->
+        <div class="row mb-4" id="ouFilterRow" style="display: none;">
+            <div class="col-12">
+                <div class="card">
+                    <div class="card-header">
+                        <h3>Filter by Organizational Unit (OU)</h3>
+                    </div>
+                    <div class="card-body">
+                        <select id="ouFilter" class="form-select">
+                            <option value="all">All OUs</option>
+                        </select>
+                        <small class="text-muted">Select a specific OU to view its data, or choose "All OUs" to view combined statistics</small>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Calendar View -->
+        <div class="row mb-4">
+            <div class="col-12">
+                <div class="card">
+                    <div class="card-header">
+                        <h3>Usage Calendar</h3>
+                    </div>
+                    <div class="card-body">
+                        <div id="calendar"></div>
+                    </div>
+                </div>
+            </div>
+        </div>        <!-- Charts -->
+        <div class="row">
+            <div class="col-12">
+                <div class="card mb-4">
+                    <div class="card-header">
+                        <h3>Total Hours Used - Last 3 Months (All Devices)</h3>
+                    </div>
+                    <div class="card-body">
+                        <div class="chart-container">
+                            <canvas id="totalMinutesChart"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Device Stats (unique count and averages) -->
+        <div class="row mb-4">
+            <div class="col-12">
+                <div id="deviceStats"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Date Details Modal -->
+    <div class="modal fade" id="dateDetailsModal" tabindex="-1">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Device Usage Details</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="dateDetails"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>        // Global variables
+        let allData = [];
+        let filteredData = [];
+        let availableOUs = new Set();
+        let selectedOU = 'all';
+        let devices = new Set();
+        let calendar = null;
+        let totalMinutesChartInstance = null;
+        let dateDetailsModal = null;
+        let fileModifiedDate = null;
+        let fileName = null;
+
+        // Initialize calendar and modal when the document is ready
+        document.addEventListener('DOMContentLoaded', function() {
+            console.log('DOM Content Loaded - Initializing calendar');
+            const calendarEl = document.getElementById('calendar');
+            calendar = new FullCalendar.Calendar(calendarEl, {
+                initialView: 'dayGridMonth',
+                eventClick: function(info) {
+                    console.log('Calendar event clicked:', info.event);
+                    console.log('Event start date:', info.event.start);
+                    console.log('Event extended props:', info.event.extendedProps);
+                    const date = info.event.start;
+                    const dateStr = date.toISOString().split('T')[0];
+                    const eventData = info.event.extendedProps;
+                    showDateDetails(date, eventData);
+                }
+            });
+            calendar.render();
+            console.log('Calendar rendered');
+
+            dateDetailsModal = new bootstrap.Modal(document.getElementById('dateDetailsModal'));
+
+
+            // Add event listener for file input
+            document.getElementById('csvFileInput').addEventListener('change', handleFileUpload);
+
+            // Add event listener for OU filter
+            document.getElementById('ouFilter').addEventListener('change', handleOUFilterChange);
+        });
+
+        // Helper function to format minutes as hours and minutes
+        function formatMinutes(minutes) {
+            const hours = Math.floor(minutes / 60);
+            const mins = minutes % 60;
+            return `${hours}h ${mins}m`;
+        }
+
+        // Helper function to parse CSV
+        function parseCsv(csvText) {
+            console.log('Parsing CSV data...');
+            const lines = csvText.split('\n');
+            const headers = lines[0].split(',').map(h => h.trim());
+            console.log('CSV headers:', headers);
+            
+            const data = lines.slice(1)
+                .map(line => {
+                    if (!line.trim()) return null; // Skip empty lines
+                    const values = line.split(',').map(v => v.trim());
+                    const row = {};
+                    headers.forEach((header, index) => {
+                        row[header] = values[index] || '';
+                    });
+                    return row;
+                })
+                .filter(row => row && row.serialNumber && row['activeTimeRanges.minutes']);
+
+            // Convert minutes to numbers and filter out zero-minute entries
+            const processedData = data.map(row => ({
+                ...row,
+                'activeTimeRanges.minutes': parseInt(row['activeTimeRanges.minutes']) || 0,
+                'source_ou': row['source_ou'] || 'Unknown OU'
+            })).filter(row => row['activeTimeRanges.minutes'] > 0);
+
+            // Collect available OUs for filtering
+            availableOUs.clear();
+            processedData.forEach(row => {
+                if (row['source_ou']) {
+                    availableOUs.add(row['source_ou']);
+                }
+            });
+
+            return processedData;
+        }
+
+        // Function to filter data by selected OU
+        function filterDataByOU(data, selectedOU) {
+            if (selectedOU === 'all') {
+                return data;
+            }
+            return data.filter(row => row['source_ou'] === selectedOU);
+        }
+
+        // Function to populate OU filter dropdown
+        function populateOUFilter() {
+            const ouFilter = document.getElementById('ouFilter');
+
+            // Clear existing options except 'All OUs'
+            ouFilter.innerHTML = '<option value="all">All OUs</option>';
+
+            // Add options for each available OU
+            Array.from(availableOUs).sort().forEach(ou => {
+                const option = document.createElement('option');
+                option.value = ou;
+                option.textContent = ou;
+                ouFilter.appendChild(option);
+            });
+
+            // Show the filter row if we have multiple OUs
+            if (availableOUs.size > 0) {
+                document.getElementById('ouFilterRow').style.display = 'block';
+            }
+        }
+
+        // Handler for OU filter change
+        function handleOUFilterChange(event) {
+            selectedOU = event.target.value;
+            console.log('OU filter changed to:', selectedOU);
+
+            // Update filtered data
+            filteredData = filterDataByOU(allData, selectedOU);
+
+            // Update devices set based on filtered data
+            devices = new Set(filteredData.map(row => row.serialNumber));
+
+            // Refresh all visualizations
+            updateCalendarEvents();
+            updateTotalMinutesChart();
+            renderDeviceStats();
+            updateDataTimestamp();
+        }
+
+        // Function to group data by date for all devices
+        function groupByDate(data) {
+            const grouped = {};
+            data.forEach(row => {
+                const date = row['activeTimeRanges.date'];
+                if (!grouped[date]) {
+                    grouped[date] = {
+                        totalMinutes: 0,
+                        devices: new Map()
+                    };
+                }
+                const minutes = row['activeTimeRanges.minutes'];
+                grouped[date].totalMinutes += minutes;
+                
+                // Update device-specific minutes
+                if (!grouped[date].devices.has(row.serialNumber)) {
+                    grouped[date].devices.set(row.serialNumber, minutes);
+                } else {
+                    grouped[date].devices.set(
+                        row.serialNumber,
+                        grouped[date].devices.get(row.serialNumber) + minutes
+                    );
+                }
+            });
+            return grouped;
+        }
+
+        // Function to group data by device and date
+        function groupByDeviceAndDate(data, serialNumber) {
+            const filtered = data.filter(row => row.serialNumber === serialNumber);
+            const grouped = {};
+            
+            filtered.forEach(row => {
+                const date = row['activeTimeRanges.date'];
+                if (!grouped[date]) {
+                    grouped[date] = {
+                        minutes: 0,
+                        sessions: 0
+                    };
+                }
+                grouped[date].minutes += row['activeTimeRanges.minutes'];
+                grouped[date].sessions++;
+            });
+            
+            return grouped;
+        }
+
+        // Function to show date details in modal
+        function showDateDetails(date, eventData) {
+            console.log('Showing date details:', { date, eventData });
+            
+            if (!eventData || !eventData.devices) {
+                document.getElementById('dateDetails').innerHTML = '<p>No usage data for this date.</p>';
+                dateDetailsModal.show();
+                return;
+            }
+
+            const devices = eventData.devices;
+            console.log('Device data:', devices);
+
+            const totalMinutes = devices.reduce((sum, [_, minutes]) => sum + minutes, 0);            // Get the user data for this date
+            const dateStr = date.toISOString().split('T')[0];
+            const deviceSessions = new Map();
+            
+            // Collect all sessions for each device on this date
+            filteredData.forEach(row => {
+                if (row['activeTimeRanges.date'] === dateStr) {
+                    const serial = row.serialNumber;
+                    if (!deviceSessions.has(serial)) {
+                        deviceSessions.set(serial, []);
+                    }
+                    const session = {
+                        email: row['recentUsers.email'] ? row['recentUsers.email'].split('@')[0] : 'Unknown User',
+                        minutes: parseInt(row['activeTimeRanges.minutes']) || 0,
+                        type: row['recentUsers.type'] || 'Unknown Type'
+                    };
+                    deviceSessions.get(serial).push(session);
+                }
+            });
+
+            let html = `
+                <h4>${date.toLocaleDateString()}</h4>
+                <p><strong>Total Devices Used:</strong> ${devices.length}</p>
+                <p><strong>Total Usage Time:</strong> ${formatMinutes(totalMinutes)}</p>
+                <table class="usage-table table table-striped">
+                    <thead>
+                        <tr>
+                            <th>Serial Number</th>
+                            <th>Total Usage</th>
+                            <th>Sessions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+            `;
+
+            for (let i = 0; i < devices.length; i++) {                const [serial, totalMinutes] = devices[i];
+                const sessions = deviceSessions.get(serial) || [];
+
+                // Determine if this device was used by students or staff
+                const userTypes = new Set(sessions.map(session => 
+                    session.email.includes('.') ? 'student' : 'staff'
+                ));
+                const rowClass = userTypes.size === 1 
+                    ? (userTypes.has('student') ? 'student-row' : 'staff-row')
+                    : ''; // No special color if mixed usage
+
+                const sessionDetails = sessions.length > 0 
+                    ? sessions
+                        .sort((a, b) => b.minutes - a.minutes) // Sort by duration, longest first
+                        .map(session => `
+                            <div class="session-entry">
+                                <strong>${session.email}</strong><br>
+                                <span class="text-muted">Duration: ${formatMinutes(session.minutes)}</span>
+                            </div>
+                        `).join('<hr style="margin: 0.5rem 0;">') 
+                    : 'No session data';
+                
+                html += `
+                    <tr class="${rowClass}">
+                        <td>${serial}</td>
+                        <td>${formatMinutes(totalMinutes)}</td>
+                        <td>${sessionDetails}</td>
+                    </tr>
+                `;
+            }
+
+            html += '</tbody></table>';
+            document.getElementById('dateDetails').innerHTML = html;
+            dateDetailsModal.show();
+        }
+
+        // Function to get color based on usage time
+        function getColorForUsage(minutes) {
+            if (minutes < 120) return '#28a745'; // Light usage: green
+            if (minutes < 360) return '#ffc107'; // Medium usage: yellow
+            return '#dc3545'; // Heavy usage: red
+        }
+
+        // Helper: Get ISO week number
+        function getISOWeek(dateStr) {
+            const date = new Date(dateStr);
+            const target = new Date(date.valueOf());
+            const dayNr = (date.getDay() + 6) % 7;
+            target.setDate(target.getDate() - dayNr + 3);
+            const firstThursday = target.valueOf();
+            target.setMonth(0, 1);
+            if (target.getDay() !== 4) {
+                target.setMonth(0, 1 + ((4 - target.getDay()) + 7) % 7);
+            }
+            return 1 + Math.ceil((firstThursday - target) / 604800000);
+        }
+        // Helper: Get year-month string
+        function getYearMonth(dateStr) {
+            return dateStr.slice(0, 7);
+        }
+
+        // Helper: Filter dates to last N months
+        function filterToLastNMonths(groupedData, months = 3) {
+            const today = new Date();
+            const cutoffDate = new Date();
+            cutoffDate.setMonth(today.getMonth() - months);
+            cutoffDate.setHours(0, 0, 0, 0); // Start of day
+
+            const filtered = {};
+            Object.entries(groupedData).forEach(([date, data]) => {
+                const dateObj = new Date(date);
+                if (dateObj >= cutoffDate) {
+                    filtered[date] = data;
+                }
+            });
+
+            return filtered;
+        }
+
+        // Function to update data timestamp display
+        function updateDataTimestamp() {
+            if (fileName && fileModifiedDate) {
+                document.getElementById('dataFileName').textContent = fileName;
+                document.getElementById('dataTimestamp').textContent = fileModifiedDate.toLocaleDateString() + ' ' + fileModifiedDate.toLocaleTimeString();
+                document.getElementById('dataInfoRow').style.display = 'block';
+            }
+        }
+
+        // Render device stats
+        function renderDeviceStats() {
+            const deviceStatsDiv = document.getElementById('deviceStats');
+            if (!filteredData.length) {
+                deviceStatsDiv.innerHTML = '';
+                return;
+            }
+
+            // Filter data to last 3 months only
+            const allGroupedData = groupByDate(filteredData);
+            const recentGroupedData = filterToLastNMonths(allGroupedData, 3);
+
+            // Get all unique devices and total minutes from recent data only
+            const deviceMap = new Map();
+            filteredData.forEach(row => {
+                const date = row['activeTimeRanges.date'];
+                // Only include if the date is in our recent data
+                if (recentGroupedData[date]) {
+                    const serial = row.serialNumber;
+                    if (!deviceMap.has(serial)) deviceMap.set(serial, 0);
+                    deviceMap.set(serial, deviceMap.get(serial) + row['activeTimeRanges.minutes']);
+                }
+            });
+            // Convert to array and sort by total hours descending
+            const sorted = Array.from(deviceMap.entries()).sort((a, b) => b[1] - a[1]);
+            // Build table
+            let html = `<div class=\"mb-3\"><strong>Total Unique Devices (Last 3 Months):</strong> ${deviceMap.size}</div>`;
+            html += `<div class=\"table-responsive\"><table class=\"table table-bordered table-sm\"><thead><tr><th>Serial Number</th><th>Total Hours</th></tr></thead><tbody>`;
+            sorted.forEach(([serial, minutes]) => {
+                const hours = (minutes / 60).toFixed(2);
+                html += `<tr><td>${serial}</td><td>${hours}</td></tr>`;
+            });
+            html += '</tbody></table></div>';
+            deviceStatsDiv.innerHTML = html;
+        }
+
+        // Function to handle file upload
+        async function handleFileUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            try {
+                console.log('Reading file...');
+
+                // Capture file metadata
+                fileName = file.name;
+                fileModifiedDate = new Date(file.lastModified);
+                console.log('File info:', fileName, 'Modified:', fileModifiedDate);
+
+                const text = await file.text();
+                allData = parseCsv(text);
+                console.log('Parsed data:', allData.slice(0, 2)); // Log first two rows
+                console.log('Available OUs:', Array.from(availableOUs));
+
+                // Populate OU filter dropdown
+                populateOUFilter();
+
+                // Initialize with 'all' OUs selected
+                selectedOU = 'all';
+                filteredData = filterDataByOU(allData, selectedOU);
+
+                // Get unique devices for data tracking
+                devices = new Set(filteredData.map(row => row.serialNumber));
+
+                // Update calendar and charts
+                console.log('Updating calendar events...');
+                updateCalendarEvents();
+                console.log('Updating total minutes chart...');
+                updateTotalMinutesChart();
+                console.log('Rendering device stats...');
+                renderDeviceStats();
+                console.log('Updating data timestamp display...');
+                updateDataTimestamp();
+
+            } catch (error) {
+                console.error('Error processing file:', error);
+                alert('Error processing the CSV file');
+            }
+        }
+
+        // Function to update calendar events
+        function updateCalendarEvents() {
+            console.log('Updating calendar events with data:', filteredData);
+            const groupedData = groupByDate(filteredData);
+            console.log('Grouped calendar data:', groupedData);
+            
+            const events = Object.entries(groupedData).map(([date, data]) => {
+                const deviceCount = data.devices.size;
+                const totalMinutes = data.totalMinutes;
+                
+                return {
+                    title: `${deviceCount} devices - ${formatMinutes(totalMinutes)}`,
+                    start: date,
+                    allDay: true,
+                    backgroundColor: getColorForUsage(totalMinutes),
+                    extendedProps: {
+                        date: date,
+                        devices: Array.from(data.devices.entries())
+                    }
+                };
+            });
+            
+            console.log('Calendar events:', events);
+            calendar.removeAllEvents();
+            calendar.addEventSource(events);
+        }
+
+        // Function to update total minutes chart
+        function updateTotalMinutesChart() {
+            console.log('Updating total hours chart...');
+            const allGroupedData = groupByDate(filteredData);
+
+            // Filter to last 3 months only
+            const groupedData = filterToLastNMonths(allGroupedData, 3);
+            const dates = Object.keys(groupedData).sort();
+
+            // Convert minutes to hours, rounded to two decimals
+            const hours = dates.map(date => (groupedData[date].totalMinutes / 60).toFixed(2));
+
+            if (totalMinutesChartInstance) {
+                console.log('Destroying existing total hours chart');
+                totalMinutesChartInstance.destroy();
+            }
+
+            totalMinutesChartInstance = new Chart(
+                document.getElementById('totalMinutesChart'),
+                {
+                    type: 'line',
+                    data: {
+                        labels: dates,
+                        datasets: [{
+                            label: 'Total Hours Used',
+                            data: hours,
+                            borderColor: 'rgb(75, 192, 192)',
+                            tension: 0.1
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {
+                            y: {
+                                beginAtZero: true,
+                                title: {
+                                    display: true,
+                                    text: 'Hours'
+                                }
+                            }
+                        }
+                    }
+                }
+            );
+        }
+
+        // Function to update device-specific charts
+        function updateDeviceCharts(serialNumber) {
+            console.log('Updating device charts for serial:', serialNumber);
+            const groupedData = groupByDeviceAndDate(filteredData, serialNumber);
+            console.log('Grouped device data:', groupedData);
+
+            const dates = Object.keys(groupedData).sort();
+
+            // Update sessions chart
+            if (sessionsChartInstance) {
+                sessionsChartInstance.destroy();
+            }
+
+            sessionsChartInstance = new Chart(
+                document.getElementById('sessionsChart'),
+                {
+                    type: 'bar',
+                    data: {
+                        labels: dates,
+                        datasets: [{
+                            label: 'Daily Sessions',
+                            data: dates.map(date => groupedData[date].sessions),
+                            backgroundColor: 'rgb(54, 162, 235)'
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {
+                            y: {
+                                beginAtZero: true,
+                                title: {
+                                    display: true,
+                                    text: 'Number of Sessions'
+                                }
+                            }
+                        }
+                    }
+                }
+            );
+
+            // Update device minutes chart
+            if (deviceMinutesChartInstance) {
+                deviceMinutesChartInstance.destroy();
+            }
+
+            deviceMinutesChartInstance = new Chart(
+                document.getElementById('deviceMinutesChart'),
+                {
+                    type: 'line',
+                    data: {
+                        labels: dates,
+                        datasets: [{
+                            label: 'Daily Minutes Used',
+                            data: dates.map(date => groupedData[date].minutes),
+                            borderColor: 'rgb(75, 192, 192)',
+                            tension: 0.1
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {
+                            y: {
+                                beginAtZero: true,
+                                title: {
+                                    display: true,
+                                    text: 'Minutes'
+                                }
+                            }
+                        }
+                    }
+                }
+            );
+        }
+    </script>
+</body>
+</html>
